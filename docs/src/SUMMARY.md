@@ -22,6 +22,7 @@ SPDX-License-Identifier: Apache-2.0
   - [TestRIG](flows/testrig.md)
   - [Lint](flows/lint.md)
   - [CDC and RDC](flows/crossing.md)
+  - [FPGA](flows/fpga.md)
 - [Steps](steps/index.md)
   - [filelist](steps/filelist.md)
   - [flatten](steps/flatten.md)
