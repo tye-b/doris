@@ -786,8 +786,8 @@ impl Step {
         Step::new(name, dir, Action::Exec(inv))
     }
 
-    /// A step that runs `f`. doris's own steps are all a tool's: an in-process
-    /// one is a plugin's callback, made with [`Step::with_action`].
+    /// A step that runs `f`. Outside tests, an in-process step is a plugin's
+    /// callback, or the FPGA flow's snapshot, made with [`Step::with_action`].
     #[cfg(test)]
     pub fn in_process(name: &str, dir: PathBuf, f: InProcessFn) -> Self {
         Step::new(name, dir, Action::InProcess(f))

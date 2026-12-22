@@ -5,6 +5,7 @@
 //! Flows own the shape of the work: which steps exist and how they connect.
 
 pub mod crossing;
+pub mod fpga;
 pub mod lint;
 pub mod testrig;
 
@@ -667,6 +668,7 @@ pub enum JobResult {
     Lint(lint::LintResult),
     /// CDC or RDC, as its schema says.
     Crossing(crossing::CrossingResult),
+    Fpga(fpga::FpgaResult),
 }
 
 impl JobResult {
@@ -683,12 +685,14 @@ impl JobResult {
             crossing::CDC_RESULT_SCHEMA | crossing::RDC_RESULT_SCHEMA => {
                 Ok(JobResult::Crossing(serde_json::from_slice(json)?))
             }
+            fpga::RESULT_SCHEMA => Ok(JobResult::Fpga(serde_json::from_slice(json)?)),
             other => bail!(
-                "its schema is `{other}`, and this doris reports on `{}`, `{}`, `{}` and `{}`",
+                "its schema is `{other}`, and this doris reports on `{}`, `{}`, `{}`, `{}` and `{}`",
                 testrig::RESULT_SCHEMA,
                 lint::RESULT_SCHEMA,
                 crossing::CDC_RESULT_SCHEMA,
-                crossing::RDC_RESULT_SCHEMA
+                crossing::RDC_RESULT_SCHEMA,
+                fpga::RESULT_SCHEMA
             ),
         }
     }
@@ -698,6 +702,7 @@ impl JobResult {
             JobResult::Testrig(r) => &r.job,
             JobResult::Lint(r) => &r.job,
             JobResult::Crossing(r) => &r.job,
+            JobResult::Fpga(r) => &r.job,
         }
     }
 
@@ -707,6 +712,7 @@ impl JobResult {
             JobResult::Testrig(_) => "testrig",
             JobResult::Lint(_) => "lint",
             JobResult::Crossing(r) => r.kind().name(),
+            JobResult::Fpga(_) => fpga::NAME,
         }
     }
 
@@ -715,6 +721,7 @@ impl JobResult {
             JobResult::Testrig(r) => &r.outcome,
             JobResult::Lint(r) => &r.outcome,
             JobResult::Crossing(r) => &r.outcome,
+            JobResult::Fpga(r) => &r.outcome,
         }
     }
 
@@ -723,6 +730,7 @@ impl JobResult {
             JobResult::Testrig(r) => &r.steps,
             JobResult::Lint(r) => &r.steps,
             JobResult::Crossing(r) => &r.steps,
+            JobResult::Fpga(r) => &r.steps,
         }
     }
 
@@ -732,6 +740,7 @@ impl JobResult {
             JobResult::Testrig(r) => testrig::report::job_page(r, links),
             JobResult::Lint(r) => lint::report::job_page(r, links),
             JobResult::Crossing(r) => crossing::report::job_page(r, links),
+            JobResult::Fpga(r) => fpga::report::job_page(r, links),
         }
     }
 }
@@ -760,12 +769,21 @@ pub fn run_index(title: &str, about: &[(&str, String)], results: &[JobResult]) -
             _ => None,
         })
         .collect();
+    let fpga: Vec<&fpga::FpgaResult> = results
+        .iter()
+        .filter_map(|r| match r {
+            JobResult::Fpga(r) => Some(r),
+            _ => None,
+        })
+        .collect();
     if !testrig.is_empty() {
         Some(testrig::report::run_index(title, about, &testrig))
     } else if !lint.is_empty() {
         Some(lint::report::run_index(title, about, &lint))
     } else if !crossing.is_empty() {
         Some(crossing::report::run_index(title, about, &crossing))
+    } else if !fpga.is_empty() {
+        Some(fpga::report::run_index(title, about, &fpga))
     } else {
         None
     }
@@ -789,6 +807,7 @@ mod tests {
             lint: None,
             cdc: None,
             rdc: None,
+            fpga: None,
         }
     }
 

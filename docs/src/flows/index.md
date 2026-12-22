@@ -14,6 +14,7 @@ A flow is one kind of verification work. It owns the shape of that work: which s
 | [Lint](lint.md)       | A design's RTL with Verilator, Verible, slang and AscentLint, as its core's `lint` target describes it | `lint.hjson`    | [`filelist`], [`flatten`], [`lint`]                                                                                                       |
 | [CDC](crossing.md)    | A design's clock domain crossings with Meridian CDC, given its constraints                             | `cdc.hjson`     | [`filelist`], [`flatten`], [`script`], [`cdc`]                                                                                            |
 | [RDC](crossing.md)    | A design's reset domain crossings with Meridian RDC, in each reset scenario                            | `rdc.hjson`     | [`filelist`], [`flatten`], [`script`], [`rdc`]                                                                                            |
+| [FPGA](fpga.md)       | A design's tests on an FPGA board, from the working tree. Only the snapshot is built so far            | `fpga.hjson`    | [`snapshot`](fpga.md#snapshot)                                                                                                            |
 
 [`model`]: ../steps/model.md
 [`engine`]: ../steps/engine.md

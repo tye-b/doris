@@ -49,6 +49,7 @@ Every config file starts with a `schema` key, which says what the file is and wh
 | `dv/design/1`  | Design file    |
 | `dv/testrig/1` | TestRIG config |
 | `dv/lint/1`    | Lint config    |
+| `dv/fpga/1`    | FPGA config    |
 
 **The schema decides what a file is.** A flow config file's flow comes from its `schema`, not its name, so naming it after the flow is a convention. The project and design file names are fixed, `project.*` and `design.*`, because doris looks for them by name while walking up directories. A `project.hjson` or `design.hjson` with some other schema belongs to something else and is skipped.
 
@@ -190,6 +191,7 @@ Each flow's keys are on its own page:
 
 - [TestRIG](flows/testrig.md#what-the-config-file-controls), `dv/testrig/1`
 - [Lint](flows/lint.md#what-the-config-files-control), `dv/lint/1`
+- [FPGA](flows/fpga.md#what-the-config-file-controls), `dv/fpga/1`
 
 ## Tools and roles
 
