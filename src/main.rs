@@ -21,8 +21,6 @@ mod report;
 mod select;
 mod serve;
 mod settings;
-// Nothing takes a snapshot yet; until a flow does, only the tests use it.
-#[cfg_attr(not(test), expect(dead_code))]
 mod snapshot;
 mod status;
 mod step;

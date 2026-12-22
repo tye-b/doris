@@ -55,6 +55,13 @@ pub fn job_page(r: &FpgaResult, links: &Links) -> String {
     if let Some(rev) = &r.revision {
         items.push(("Revision", report::revision(rev)));
     }
+    if let Some(s) = &r.snapshot {
+        items.push(("Snapshot", report::revision(&s.commit)));
+        if let Some(base) = &s.base {
+            items.push(("Base", report::revision(base)));
+        }
+        items.push(("Bundle", crate::gc::size(s.bytes)));
+    }
     if let Some(until) = &r.until {
         items.push(("Stopped after", escape(until)));
     }

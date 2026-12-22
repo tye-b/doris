@@ -15,10 +15,12 @@ use crate::config::{Resources, RoleTools};
 use crate::exec::StepReport;
 use crate::flows::{self, Bindings, Role, StepResult, step_results};
 use crate::repo::{Design, Repo};
+use crate::snapshot::Snapshot;
 use crate::step::{Arg, ExitCodes, Invocation, Outcome, Precheck, Stage, Step};
 use crate::tools::ToolEnv;
 use crate::tops;
 
+mod remote;
 pub mod report;
 
 pub const SCHEMA: &str = "dv/fpga/1";
@@ -31,7 +33,7 @@ pub const NAME: &str = "fpga";
 /// The flow binds no tools: the project's command runs the tests.
 pub const ROLES: &[Role] = &[];
 
-/// The placeholders `command` may use, filled in when the job is planned.
+/// The placeholders `command` may use.
 const PLACEHOLDERS: &[&str] = &["board", "results"];
 
 /// An FPGA config file, conventionally `fpga.hjson`. It belongs to the
@@ -49,6 +51,10 @@ pub struct FpgaConfig {
     /// repository's root: a program and its arguments. `{board}` is the
     /// board, and `{results}` a directory for the command's results.
     pub command: Vec<String>,
+    /// Run on a board elsewhere, through a backend, rather than on one
+    /// connected to this machine.
+    #[serde(default)]
+    pub remote: Option<remote::Remote>,
     /// What steps hold from the resource pools, by step name.
     #[serde(default)]
     pub resources: Resources,
@@ -70,38 +76,44 @@ impl FpgaConfig {
                 self.board
             );
         }
-        if self.command.first().is_none_or(|p| p.trim().is_empty()) {
-            bail!("command: give the program that runs the tests, and its arguments");
-        }
-        for arg in &self.command {
-            for name in placeholders(arg) {
-                if !PLACEHOLDERS.contains(&name) {
-                    bail!(
-                        "command: `{{{name}}}` is not a placeholder; the placeholders are {}",
-                        PLACEHOLDERS
-                            .iter()
-                            .map(|p| format!("`{{{p}}}`"))
-                            .collect::<Vec<_>>()
-                            .join(" and ")
-                    );
-                }
-            }
+        check_command("command", &self.command, PLACEHOLDERS)?;
+        if let Some(remote) = &self.remote {
+            remote.validate()?;
         }
         Ok(())
     }
 }
 
-/// The names of the `{name}` placeholders in `arg`.
-fn placeholders(arg: &str) -> impl Iterator<Item = &str> {
-    arg.split('{')
-        .skip(1)
-        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+/// Check that `argv`, the config's `key`, has a program and uses only the
+/// `allowed` placeholders.
+fn check_command(key: &str, argv: &[String], allowed: &[&str]) -> Result<()> {
+    if argv.first().is_none_or(|p| p.trim().is_empty()) {
+        bail!("{key}: give a program and its arguments");
+    }
+    for arg in argv {
+        // The names between `{` and `}`.
+        let names = arg
+            .split('{')
+            .skip(1)
+            .filter_map(|rest| rest.split_once('}').map(|(name, _)| name));
+        for name in names {
+            if !allowed.contains(&name) {
+                let known: Vec<_> = allowed.iter().map(|p| format!("`{{{p}}}`")).collect();
+                bail!(
+                    "{key}: `{{{name}}}` is not a placeholder; the placeholders are {}",
+                    known.join(", ")
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
-/// `arg` with its placeholders filled in.
-fn fill(arg: &str, board: &str, results: &Path) -> String {
-    arg.replace("{board}", board)
-        .replace("{results}", &results.to_string_lossy())
+/// `arg` with each `{name}` in `values` filled in.
+fn fill(arg: &str, values: &[(&str, &str)]) -> String {
+    values.iter().fold(arg.to_owned(), |arg, (name, value)| {
+        arg.replace(&format!("{{{name}}}"), value)
+    })
 }
 
 /// The FPGA flow.
@@ -164,19 +176,20 @@ fn plan_job(repo: &Repo, design: &Design, cfg: &FpgaConfig, tools: &Bindings) ->
     let name = format!("{}@{}", tops::dir_name(&design.qualified()), cfg.board);
     let work = repo.work_dir().join(NAME).join(name);
 
-    let dir = work.join(RUN_STEP);
-    let results = dir.join(RESULTS_DIR);
-    let mut run =
-        Step::exec(RUN_STEP, dir, command(cfg, &repo.root, &results)).output("results", &results);
-    // Never cached: doris can't see what the command reads, so can't tell
-    // when an old result still holds.
-    run.volatile = true;
-    // The exit code is the verdict: any code completes the step...
-    run.complete_on = ExitCodes::Any;
-    // ...and one other than 0 fails it.
-    run.fail_on_exit = Some("the command exited with code {code}".to_owned());
-
-    let mut steps = vec![run];
+    let mut steps = match &cfg.remote {
+        Some(remote) => remote::steps(repo, cfg, remote, &work),
+        None => {
+            let dir = work.join(RUN_STEP);
+            let results = dir.join(RESULTS_DIR);
+            let values = [
+                ("board", cfg.board.as_str()),
+                ("results", &results.to_string_lossy()),
+            ];
+            let inv = invocation(&cfg.command, &values, &repo.root, &results);
+            let run = Step::exec(RUN_STEP, dir, inv).output("results", &results);
+            vec![verdict_by_exit(run)]
+        }
+    };
     flows::apply_resources(&mut steps, &cfg.resources, &[], &[])?;
 
     Ok(Job {
@@ -195,14 +208,26 @@ fn plan_job(repo: &Repo, design: &Design, cfg: &FpgaConfig, tools: &Bindings) ->
     })
 }
 
-/// The config's command with its placeholders filled in, run from `root` so
-/// it sees the working tree.
-fn command(cfg: &FpgaConfig, root: &Path, results: &Path) -> Invocation {
-    let (program, args) = cfg
-        .command
+/// A step that runs a command which tests on a board, whose exit code is its
+/// verdict.
+fn verdict_by_exit(mut step: Step) -> Step {
+    // Never cached: doris can't see what the command reads, so can't tell
+    // when an old result still holds.
+    step.volatile = true;
+    // The exit code is the verdict: any code completes the step...
+    step.complete_on = ExitCodes::Any;
+    // ...and one other than 0 fails it.
+    step.fail_on_exit = Some("the command exited with code {code}".to_owned());
+    step
+}
+
+/// A config command, `argv`, with its placeholders filled in from `values`,
+/// run from `root` so it sees the working tree.
+fn invocation(argv: &[String], values: &[(&str, &str)], root: &Path, results: &Path) -> Invocation {
+    let (program, args) = argv
         .split_first()
-        .expect("a validated config has a command");
-    let program = PathBuf::from(fill(program, &cfg.board, results));
+        .expect("a validated command has a program");
+    let program = PathBuf::from(fill(program, values));
     // A program by name is looked for on `PATH`; doris checks that itself.
     let mut inv = Invocation::new(&program);
     // A program by path is the repository's: made absolute, and checked
@@ -213,7 +238,7 @@ fn command(cfg: &FpgaConfig, root: &Path, results: &Path) -> Invocation {
     }
     inv.args = args
         .iter()
-        .map(|a| Arg::Lit(fill(a, &cfg.board, results).into()))
+        .map(|a| Arg::Lit(fill(a, values).into()))
         .collect();
     inv.cwd = Some(root.to_owned());
     // The command writes its results here, so it must exist first.
@@ -242,6 +267,10 @@ pub struct FpgaResult {
     pub outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What a remote run was sent. Not there for a local run, or if the
+    /// snapshot step did not pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Snapshot>,
     pub steps: Vec<StepResult>,
 }
 
@@ -295,6 +324,7 @@ impl flows::Job for Job {
             until: self.until.clone(),
             outcome: worst.label().to_owned(),
             message: worst.message().map(str::to_owned),
+            snapshot: remote::snapshot(&self.work, reports),
             steps: step_results(reports),
         };
         fs::create_dir_all(&self.work)?;
@@ -308,20 +338,28 @@ impl flows::Job for Job {
 mod tests {
     use super::*;
 
-    fn config(command: &[&str]) -> FpgaConfig {
+    pub(super) fn config(command: &[&str]) -> FpgaConfig {
         FpgaConfig {
             schema: SCHEMA.to_owned(),
             board: "cw340".to_owned(),
             command: command.iter().map(|s| s.to_string()).collect(),
+            remote: None,
             resources: Resources::new(),
             tags: Vec::new(),
         }
     }
 
+    /// `argv` filled in as a local run's command is.
+    fn command(argv: &[&str], root: &Path, results: &Path) -> Invocation {
+        let cfg = config(argv);
+        let values = [("board", "cw340"), ("results", &results.to_string_lossy())];
+        invocation(&cfg.command, &values, root, results)
+    }
+
     #[test]
     fn the_command_has_its_placeholders_filled_and_runs_from_the_root() {
-        let cfg = config(&["ci/run.sh", "--board={board}", "{results}"]);
-        let inv = command(&cfg, Path::new("/repo"), Path::new("/repo/scratch/r"));
+        let argv = ["ci/run.sh", "--board={board}", "{results}"];
+        let inv = command(&argv, Path::new("/repo"), Path::new("/repo/scratch/r"));
         assert_eq!(inv.program, Path::new("/repo/ci/run.sh"));
         let args: Vec<_> = inv
             .args
@@ -337,11 +375,7 @@ mod tests {
         assert_eq!(inv.prechecks, [Precheck::File("/repo/ci/run.sh".into())]);
 
         // A program by name is looked for on `PATH`, as it is.
-        let inv = command(
-            &config(&["bazel", "test"]),
-            Path::new("/repo"),
-            Path::new("/r"),
-        );
+        let inv = command(&["bazel", "test"], Path::new("/repo"), Path::new("/r"));
         assert_eq!(inv.program, Path::new("bazel"));
         assert!(inv.prechecks.is_empty());
     }
@@ -354,7 +388,7 @@ mod tests {
                 .is_ok()
         );
         let e = config(&[]).validate(None).unwrap_err();
-        assert!(e.to_string().contains("command"), "{e}");
+        assert!(e.to_string().contains("command: give a program"), "{e}");
         let e = config(&["run.sh", "{bord}"]).validate(None).unwrap_err();
         assert!(
             e.to_string().contains("`{bord}` is not a placeholder"),
